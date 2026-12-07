@@ -41,6 +41,20 @@ export function registerDigging(reg: Registrar): void {
       }
       const b = bot as any;
       if (b.canDigBlock && !b.canDigBlock(block)) {
+        const pos = bot.entity?.position;
+        const dist =
+          pos && block.position
+            ? Math.hypot(pos.x - block.position.x, pos.y - block.position.y, pos.z - block.position.z)
+            : null;
+        if (dist !== null && dist > 4.5) {
+          throw new ToolError(
+            "UNSUPPORTED",
+            `cannot dig ${block.name}: target is ${dist.toFixed(1)} blocks away (max reach ~4.5)`,
+            [
+              `Use collect_block(target={x:${args.x},y:${args.y},z:${args.z}}) or goto(goalType="getToBlock", x:${args.x}, y:${args.y}, z:${args.z}) before digging.`,
+            ],
+          );
+        }
         throw new ToolError("UNSUPPORTED", `cannot dig ${block.name} (out of reach or unbreakable)`);
       }
       const h = ctx.locks.begin("dig", () => {

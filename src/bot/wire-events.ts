@@ -85,6 +85,12 @@ export function wireBotEvents(bot: Bot, events: EventBus): () => void {
 
   on("chat", (username: string, message: string) => {
     if (isSelfUsername(username)) return;
+    const cleanMsg = stripMcFormatting(message);
+    if (!cleanMsg) return;
+    if (SYSTEM_PREFIXES.has(username.trim().toLowerCase())) {
+      events.push("message", { text: `${username}: ${cleanMsg}`, position: "chat" });
+      return;
+    }
     rememberVanillaChat(username, message);
     events.push("chat", { username, message });
   });
@@ -124,7 +130,14 @@ export function wireBotEvents(bot: Bot, events: EventBus): () => void {
   on("spawnReset", () => events.push("spawnReset", null));
   on("death", () => events.push("death", { position: serializeVec3(bot.entity?.position) }));
   on("health", () => events.push("health", { health: bot.health, food: bot.food, saturation: bot.foodSaturation }));
-  on("breath", () => events.push("breath", { oxygen: b.oxygenLevel ?? null }));
+  let lastOxygen: number | null = null;
+  on("breath", () => {
+    const oxygen = typeof b.oxygenLevel === "number" ? (b.oxygenLevel as number) : null;
+    if (oxygen !== lastOxygen) {
+      lastOxygen = oxygen;
+      events.push("breath", { oxygen });
+    }
+  });
   on("forcedMove", () => events.push("forcedMove", { position: serializeVec3(bot.entity?.position) }));
   on("error", (err: Error) => events.push("error", { message: err?.message ?? String(err) }));
 
@@ -208,9 +221,21 @@ export function wireBotEvents(bot: Bot, events: EventBus): () => void {
   on("mount", () => events.push("mount", { vehicle: b.vehicle?.id ?? null }));
   on("dismount", () => events.push("dismount", null));
 
-  // --- Sounds / world feedback (proximity-filtered) ---
+  // --- Sounds / world feedback (proximity-filtered, throttled for repetitive footsteps) ---
+  const lastSoundAt = new Map<string, number>();
   on("soundEffectHeard", (soundName: string, position: { x: number; y: number; z: number }) => {
-    if (near(position)) events.push("soundEffectHeard", { soundName, position: serializeVec3(position as any) });
+    if (!near(position)) return;
+    const now = Date.now();
+    if (soundName.endsWith(".step")) {
+      const prev = lastSoundAt.get(soundName) ?? 0;
+      if (now - prev < 1_000) return;
+    } else {
+      const prev = lastSoundAt.get(soundName) ?? 0;
+      if (now - prev < 350) return;
+    }
+    if (lastSoundAt.size > 64) lastSoundAt.clear();
+    lastSoundAt.set(soundName, now);
+    events.push("soundEffectHeard", { soundName, position: serializeVec3(position as any) });
   });
   on("usedFirework", () => events.push("usedFirework", null));
   on("bossBarCreated", () => events.push("bossBarCreated", null));

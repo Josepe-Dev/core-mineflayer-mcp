@@ -46,7 +46,10 @@ async function loadViewer(): Promise<(bot: Bot, opts: AnyObj) => void> {
     throw new ToolError(
       "UNSUPPORTED",
       "Screenshots need the optional 'prismarine-viewer' package, which isn't installed.",
-      ["Install the screenshot extras: npm install prismarine-viewer playwright-core (see README → Vision)."],
+      [
+        "Use `render_map` (mode=\"surface\" or \"slice\") for an instant visual PNG map with no extra dependencies.",
+        "Or install screenshot extras: npm install prismarine-viewer playwright-core (see README → Vision).",
+      ],
     );
   }
   const mineflayer = mod.mineflayer ?? mod.default?.mineflayer;
@@ -66,7 +69,8 @@ async function loadChromium(): Promise<AnyObj> {
       "UNSUPPORTED",
       "Screenshots need the optional 'playwright-core' package, which isn't installed.",
       [
-        "Install it: npm install playwright-core.",
+        "Use `render_map` (mode=\"surface\" or \"slice\") for an instant visual PNG map with no extra dependencies.",
+        "Or install it: npm install playwright-core.",
         "Then ensure a browser is available: have Chrome/Edge installed, or run `npx playwright install chromium`.",
       ],
     );

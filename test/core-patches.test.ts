@@ -7,6 +7,8 @@ import { EventBus } from "../src/bot/events.js";
 import { wireBotEvents, parseFormattedPlayerChat } from "../src/bot/wire-events.js";
 import { buildHudSnapshot, dataResult } from "../src/util/result.js";
 import { registerInventory } from "../src/tools/inventory.js";
+import { registerCrafting } from "../src/tools/crafting.js";
+import { registerDigging } from "../src/tools/digging.js";
 
 describe("core-mineflayer-mcp patches", () => {
   it("redirects console.log and console.warn to stderr", () => {
@@ -136,5 +138,104 @@ describe("core-mineflayer-mcp patches", () => {
       code: "MISSING_ITEM",
     });
     expect(bot.equip).not.toHaveBeenCalled();
+  });
+
+  it("deduplicates invariant breath events in wireBotEvents", () => {
+    const bot = new EventEmitter() as any;
+    bot.username = "CoreBot";
+    bot.oxygenLevel = 20;
+    const bus = new EventBus(50);
+    wireBotEvents(bot, bus);
+
+    bot.emit("breath");
+    bot.emit("breath");
+    bot.emit("breath");
+    bot.oxygenLevel = 18;
+    bot.emit("breath");
+    bot.emit("breath");
+
+    const drained = bus.drain();
+    expect(drained.events).toHaveLength(2);
+    expect(drained.events[0]?.data).toEqual({ oxygen: 20 });
+    expect(drained.events[1]?.data).toEqual({ oxygen: 18 });
+  });
+
+  it("serializes consume calls and supports untilFull + batch toss_item", async () => {
+    const handlers: Record<string, (args: any, ctx: any) => Promise<any>> = {};
+    registerInventory((def: any) => {
+      handlers[def.name] = def.handler;
+    });
+    const bot: any = {
+      food: 10,
+      heldItem: { type: 367, name: "rotten_flesh", count: 5 },
+      registry: { itemsByName: { gravel: { id: 13, name: "gravel" } }, items: {} },
+      inventory: {
+        items: () => [{ type: 367, name: "rotten_flesh", count: 5 }, { type: 13, name: "gravel", count: 8 }],
+        slots: { 10: { type: 13, name: "gravel", count: 8 } },
+      },
+      equip: vi.fn(),
+      consume: vi.fn(async () => {
+        bot.food = Math.min(20, bot.food + 4);
+      }),
+      toss: vi.fn(async () => undefined),
+      tossStack: vi.fn(async () => undefined),
+    };
+    const ctx: any = { manager: { requireBot: () => bot } };
+
+    const resConsume = await handlers["consume"]!({ untilFull: true }, ctx);
+    expect(resConsume).toMatchObject({ ok: true, item: "rotten_flesh", consumed: 3, foodFull: true });
+    expect(bot.consume).toHaveBeenCalledTimes(3);
+
+    const resToss = await handlers["toss_item"]!({ items: ["gravel"] }, ctx);
+    expect(resToss).toMatchObject({ ok: true, tossedItems: [{ item: "gravel", tossed: 8 }] });
+    expect(bot.toss).toHaveBeenCalledWith(13, null, null);
+  });
+
+  it("reports missing ingredients in craft_item and out-of-reach distance in dig", async () => {
+    const handlers: Record<string, (args: any, ctx: any) => Promise<any>> = {};
+    registerCrafting((def: any) => {
+      handlers[def.name] = def.handler;
+    });
+    registerDigging((def: any) => {
+      handlers[def.name] = def.handler;
+    });
+
+    const bot: any = {
+      entity: { position: { x: 0, y: 64, z: 0 } },
+      registry: {
+        itemsByName: { diamond_sword: { id: 276, name: "diamond_sword" }, stick: { id: 280, name: "stick" }, diamond: { id: 264, name: "diamond" } },
+        items: { 276: { name: "diamond_sword" }, 280: { name: "stick" }, 264: { name: "diamond" } },
+        blocksByName: { crafting_table: { id: 58 } },
+      },
+      inventory: { items: () => [{ name: "diamond", count: 6 }] },
+      findBlock: () => null,
+      recipesFor: () => [],
+      recipesAll: () => [
+        {
+          result: { id: 276, count: 1 },
+          requiresTable: true,
+          ingredients: [
+            { id: 264, count: 2 },
+            { id: 280, count: 1 },
+          ],
+        },
+      ],
+      blockAt: () => ({ name: "deepslate_diamond_ore", position: { x: 0, y: 64, z: 8, distanceTo: () => 8 } }),
+      canDigBlock: () => false,
+    };
+    const ctx: any = { manager: { requireBot: () => bot } };
+
+    await expect(handlers["craft_item"]!({ item: "diamond_sword" }, ctx)).rejects.toMatchObject({
+      code: "MISSING_MATERIALS",
+      suggestions: expect.arrayContaining([
+        expect.stringContaining("stick x1"),
+        expect.stringContaining("crafting_table"),
+      ]),
+    });
+
+    await expect(handlers["dig"]!({ x: 0, y: 64, z: 8 }, ctx)).rejects.toMatchObject({
+      code: "UNSUPPORTED",
+      message: expect.stringContaining("8.0 blocks away"),
+    });
   });
 });
