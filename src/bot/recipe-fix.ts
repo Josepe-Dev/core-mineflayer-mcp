@@ -9,25 +9,31 @@
 
 import type { Bot } from "mineflayer";
 
-let _patched = false;
+const patchedBots = new WeakSet<Bot>();
+
+export function isRecipePatched(bot: Bot): boolean {
+  return patchedBots.has(bot);
+}
 
 /**
  * Call after bot spawn to patch recipe lookups.
  * Safe to call multiple times (idempotent).
  */
 export function refreshRecipeData(bot: Bot): void {
-  if (_patched) return;
+  if (patchedBots.has(bot)) return;
+  let attempts = 0;
 
   const doPatch = (): void => {
     const recs: Record<number, any[]> | undefined = (bot.registry as any)?.recipes;
     if (!recs || Object.keys(recs).length === 0) {
-      // Not ready yet — retry once after a short delay
+      if (attempts >= 15 || (bot as any)._client?.ended) return;
+      attempts += 1;
       setTimeout(doPatch, 2000);
       return;
     }
 
     const recCount = Object.keys(recs).length;
-    console.log(`[recipe-fix] Patching bot.recipesFor/recipesAll with live registry data (${recCount} results).`);
+    process.stderr.write(`[recipe-fix] Patching bot.recipesFor/recipesAll with live registry data (${recCount} results).\n`);
 
     // Patch recipesAll: return all recipes for an item (no inventory check)
     (bot as any).recipesAll = (itemType: number): any[] => {
@@ -53,7 +59,7 @@ export function refreshRecipeData(bot: Bot): void {
         });
     };
 
-    _patched = true;
+    patchedBots.add(bot);
   };
 
   doPatch();

@@ -12,7 +12,7 @@
 import type { z } from "zod";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { isGroupEnabled, READ_ONLY } from "../config.js";
-import { dataResult, errorResult, RawToolResult } from "../util/result.js";
+import { buildHudSnapshot, dataResult, errorResult, RawToolResult } from "../util/result.js";
 import { withTimeout } from "../util/async.js";
 import type { ToolContext } from "../context.js";
 
@@ -66,7 +66,10 @@ export function makeRegistrar(ctx: ToolContext): Registrar {
         const data =
           def.timeoutMs !== undefined ? await withTimeout(run, def.timeoutMs, `Tool '${def.name}'`) : await run;
         // A handler may return an already-built result (e.g. an image).
-        return data instanceof RawToolResult ? data.result : dataResult(data);
+        if (data instanceof RawToolResult) return data.result;
+        const isActionTool = def.annotations?.readOnlyHint !== true;
+        const hud = isActionTool && ctx.manager.status === "online" ? buildHudSnapshot(ctx.manager.botOrNull()) : null;
+        return dataResult(data, hud);
       } catch (e) {
         return errorResult(e);
       }

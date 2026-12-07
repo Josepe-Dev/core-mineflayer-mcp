@@ -6,6 +6,7 @@
  * go to stderr, never stdout.
  */
 
+import "./stdio-guard.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { buildServer } from "./server.js";
 import { SERVER_NAME, SERVER_VERSION, listDisabledGroups } from "./config.js";
@@ -13,25 +14,14 @@ import { runSetup } from "./setup.js";
 import { resolveDefaultConnect } from "./account-config.js";
 import { disposeScreenshot } from "./bot/screenshot.js";
 
-// stdout is the MCP protocol channel. Some dependencies (e.g. prismarine-viewer)
-// log via console.log — route those to stderr so they can't corrupt the stream.
-console.log = (...args: unknown[]): void => {
-  process.stderr.write(args.map(String).join(" ") + "\n");
-};
-console.info = console.log;
-console.debug = console.log;
-
 async function main(): Promise<void> {
-  // `awesome-mineflayer-mcp setup` runs the interactive account setup instead
-  // of starting the MCP server.
   if (process.argv[2] === "setup") {
     await runSetup();
     return;
   }
 
   // Last-resort safety net: a stray rejection from a fire-and-forget mineflayer
-  // / plugin call must never take down a long-running server. Log to stderr
-  // (never stdout — that's the MCP channel) and keep running.
+  // / plugin call must never take down a long-running server.
   process.on("unhandledRejection", (reason) => {
     try {
       process.stderr.write(
@@ -45,8 +35,7 @@ async function main(): Promise<void> {
     } catch { /* stderr also broken */ }
   });
 
-  // If the stdio pipe to the parent (MCP client) breaks, the server is useless.
-  // Exit cleanly instead of accumulating EPIPE errors in a zombie state.
+  // If the stdio pipe to the parent (MCP client) breaks, exit cleanly.
   process.stdout.on("error", (err: NodeJS.ErrnoException) => {
     if (err.code === "EPIPE") {
       try {
@@ -76,7 +65,6 @@ async function main(): Promise<void> {
     } catch {
       /* ignore */
     }
-    // Close the browser/viewer (capped), then give the quit packet a moment and exit.
     void Promise.race([disposeScreenshot(), new Promise((r) => setTimeout(r, 1500))]).finally(() => {
       setTimeout(() => process.exit(0), 200);
     });
@@ -91,9 +79,6 @@ async function main(): Promise<void> {
       "\n",
   );
 
-  // Autonomous startup: if a default account is configured, connect it now so
-  // the agent doesn't have to. Fire-and-forget — failures are logged to stderr
-  // and the server stays usable (connect_bot / connect_default remain available).
   const def = resolveDefaultConnect();
   if (def.opts && def.autoConnect) {
     const who = `${def.account?.auth} ${def.account?.username}@${def.account?.host}`;

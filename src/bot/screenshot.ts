@@ -13,6 +13,7 @@ import net from "node:net";
 import type { Bot } from "mineflayer";
 import { ToolError } from "../util/errors.js";
 import { SCREENSHOT_BROWSER_CHANNEL, SCREENSHOT_EXECUTABLE_PATH } from "../config.js";
+import { installStdioGuard } from "../stdio-guard.js";
 
 type AnyObj = Record<string, any>;
 
@@ -30,18 +31,8 @@ let browser: AnyObj | null = null;
 let page: AnyObj | null = null;
 let pageUrl = "";
 let captureQueue: Promise<unknown> = Promise.resolve();
-let stdoutProtected = false;
-
-/** prismarine-viewer logs via console.log; stdout is the MCP channel. Route to stderr (once). */
 function protectStdout(): void {
-  if (stdoutProtected) return;
-  stdoutProtected = true;
-  const toErr = (...a: unknown[]): void => {
-    process.stderr.write(a.map(String).join(" ") + "\n");
-  };
-  console.log = toErr;
-  console.info = toErr;
-  console.debug = toErr;
+  installStdioGuard();
 }
 
 // Dynamic (non-literal) specifiers so tsc/bundlers don't hard-require these

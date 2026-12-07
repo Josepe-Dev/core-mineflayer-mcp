@@ -1,0 +1,95 @@
+import { describe, it, expect, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import { installStdioGuard } from "../src/stdio-guard.js";
+import { refreshRecipeData, isRecipePatched } from "../src/bot/recipe-fix.js";
+import { filterEntities } from "../src/bot/state.js";
+import { EventBus } from "../src/bot/events.js";
+import { wireBotEvents, parseFormattedPlayerChat } from "../src/bot/wire-events.js";
+import { buildHudSnapshot, dataResult } from "../src/util/result.js";
+
+describe("core-mineflayer-mcp patches", () => {
+  it("redirects console.log and console.warn to stderr", () => {
+    installStdioGuard();
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const outSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      console.log("hello", 123);
+      console.warn("warn-msg");
+      expect(outSpy).not.toHaveBeenCalled();
+      expect(errSpy).toHaveBeenCalledTimes(2);
+      expect(String(errSpy.mock.calls[0]?.[0])).toContain("hello 123");
+      expect(String(errSpy.mock.calls[1]?.[0])).toContain("warn-msg");
+    } finally {
+      errSpy.mockRestore();
+      outSpy.mockRestore();
+    }
+  });
+
+  it("patches multiple bot instances via WeakSet on reconnect", () => {
+    const mkBot = () => ({
+      registry: { recipes: { 5: [{ result: { id: 5, count: 4 }, inShape: [[{ id: 17, count: 1 }]] }] } },
+      inventory: { count: () => 1 },
+    });
+    const bot1 = mkBot() as any;
+    const bot2 = mkBot() as any;
+    refreshRecipeData(bot1);
+    expect(isRecipePatched(bot1)).toBe(true);
+    expect(bot1.recipesAll(5)).toHaveLength(1);
+    expect(isRecipePatched(bot2)).toBe(false);
+    refreshRecipeData(bot2);
+    expect(isRecipePatched(bot2)).toBe(true);
+    expect(bot2.recipesAll(5)).toHaveLength(1);
+  });
+
+  it("filters entities by mobType using displayName/name without reading deprecated entity.mobType", () => {
+    const entity: any = {
+      id: 10,
+      name: "zombie",
+      displayName: "Zombie",
+      position: { x: 1, y: 64, z: 1, distanceTo: () => 2 },
+    };
+    Object.defineProperty(entity, "mobType", {
+      get() {
+        throw new Error("Deprecated entity.mobType accessed!");
+      },
+    });
+    const bot: any = { entity: { id: 1, position: { x: 0, y: 64, z: 0 } }, entities: { 10: entity } };
+    const matched = filterEntities(bot, { mobType: "Zombie" });
+    expect(matched).toHaveLength(1);
+    expect(matched[0]?.id).toBe(10);
+  });
+
+  it("captures PaperMC/Essentials formatted chat via messagestr and suppresses bot echo", () => {
+    const parsed = parseFormattedPlayerChat("§aS §c[Dueño] §fJosepe: §ehola core");
+    expect(parsed).toEqual({ username: "Josepe", message: "hola core" });
+
+    const bot = new EventEmitter() as any;
+    bot.username = "CoreBot";
+    const bus = new EventBus(50);
+    wireBotEvents(bot, bus);
+
+    bot.emit("messagestr", "S [Dueño] Josepe: ven aca", "chat");
+    bot.emit("messagestr", "S [Miembro] CoreBot: voy!", "chat");
+    bot.emit("chat", "Steve", "hola");
+    bot.emit("messagestr", "<Steve> hola", "chat"); // duplicate of vanilla chat
+
+    const drained = bus.drain();
+    expect(drained.events).toHaveLength(2);
+    expect(drained.events[0]?.type).toBe("chat");
+    expect(drained.events[0]?.data).toMatchObject({ username: "Josepe", message: "ven aca", formatted: true });
+    expect(drained.events[1]?.data).toMatchObject({ username: "Steve", message: "hola" });
+  });
+
+  it("attaches compact _hud to action tool results", () => {
+    const hud = buildHudSnapshot({
+      health: 18.44,
+      food: 16,
+      entity: { position: { x: 10.24, y: 64.0, z: -5.77 } },
+      heldItem: { name: "diamond_sword" },
+    } as any);
+    expect(hud).toEqual({ hp: 18.4, food: 16, pos: [10.2, 64, -5.8], held: "diamond_sword" });
+    const res = dataResult({ attacked: true }, hud);
+    expect(res.structuredContent).toMatchObject({ attacked: true, _hud: hud });
+    expect((res.content[0] as any).text).toContain("_hud");
+  });
+});
