@@ -118,8 +118,14 @@ export function filterEntities(bot: Bot, f: EntityFilter = {}): Entity[] {
 
   if (f.type) list = list.filter((e) => (e as any).type === f.type);
   if (f.kind) list = list.filter((e) => ((e as any).kind ?? "").toLowerCase() === f.kind!.toLowerCase());
-  if (f.mobType)
-    list = list.filter((e) => ((e as any).mobType ?? e.name ?? "").toLowerCase() === f.mobType!.toLowerCase());
+  if (f.mobType) {
+    const wanted = f.mobType.toLowerCase();
+    list = list.filter((e) => {
+      const label = ((e as any).displayName ?? e.name ?? "").toLowerCase();
+      const rawName = (e.name ?? "").toLowerCase();
+      return label === wanted || rawName === wanted;
+    });
+  }
   if (f.username) list = list.filter((e) => (e as any).username === f.username);
   if (f.name) list = list.filter((e) => (e.name ?? "").toLowerCase() === f.name!.toLowerCase());
   if (f.maxDistance !== undefined && origin)

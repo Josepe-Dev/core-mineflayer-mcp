@@ -1,10 +1,27 @@
 /** Inventory & item manipulation tools. */
 
+import type { Bot } from "mineflayer";
 import { z } from "zod";
 import type { Registrar } from "./registry.js";
 import { itemRef, equipDestination } from "../schemas/common.js";
 import { ToolError } from "../util/errors.js";
 import { resolveItem } from "../util/resolve.js";
+
+const consumeQueueByBot = new WeakMap<Bot, Promise<unknown>>();
+
+function runSerializedConsume<T>(bot: Bot, task: () => Promise<T>): Promise<T> {
+  const previous = consumeQueueByBot.get(bot) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(task);
+  consumeQueueByBot.set(
+    bot,
+    next.finally(() => {
+      if (consumeQueueByBot.get(bot) === next) {
+        consumeQueueByBot.delete(bot);
+      }
+    }),
+  );
+  return next;
+}
 
 export function registerInventory(reg: Registrar): void {
   reg({
@@ -19,9 +36,15 @@ export function registerInventory(reg: Registrar): void {
     annotations: { title: "Equip item" },
     handler: async (args, ctx) => {
       const bot = ctx.manager.requireBot();
-      const id = resolveItem(bot.registry as any, args.item).id;
-      await bot.equip(id, args.destination);
-      return { ok: true, item: args.item, destination: args.destination };
+      const resolved = resolveItem(bot.registry as any, args.item);
+      const hasItem = bot.inventory.items().some((it) => it.type === resolved.id);
+      if (!hasItem) {
+        throw new ToolError("MISSING_ITEM", `No '${resolved.name}' in inventory to equip.`, [
+          "Check get_inventory, pick up or craft one first (do not retry equip_item if broken).",
+        ]);
+      }
+      await bot.equip(resolved.id, args.destination);
+      return { ok: true, item: resolved.name, destination: args.destination };
     },
   });
 
@@ -44,15 +67,44 @@ export function registerInventory(reg: Registrar): void {
     name: "toss_item",
     group: "inventory",
     description:
-      "Drop items on the ground. Provide `slot` to toss that exact inventory slot's whole stack, or `item` (+ optional `count`) to toss by item type (omitting count tosses the whole stack).",
+      "Drop items on the ground. Supports single (`slot` or `item` + optional `count`) OR batch (`slots` / `items`) to clear junk in one call.",
     inputSchema: {
-      item: itemRef.optional().describe("Item name/id to toss (ignored if `slot` is given)"),
+      item: itemRef.optional().describe("Item name/id to toss (ignored if `slot`/`slots` is given)"),
       count: z.number().int().min(1).optional().describe("How many to toss; omit to toss the whole stack"),
       slot: z.number().int().optional().describe("Inventory slot index to toss its whole stack from"),
+      slots: z.array(z.number().int()).optional().describe("Batch of inventory slot indices to toss completely in one call"),
+      items: z.array(itemRef).optional().describe("Batch of item names/ids to toss all stacks of in one call"),
     },
     annotations: { title: "Toss item" },
     handler: async (args, ctx) => {
       const bot = ctx.manager.requireBot();
+      if (args.slots?.length) {
+        const tossedSlots: number[] = [];
+        const skippedSlots: number[] = [];
+        for (const s of args.slots) {
+          const it = bot.inventory.slots[s];
+          if (!it) {
+            skippedSlots.push(s);
+            continue;
+          }
+          await bot.tossStack(it);
+          tossedSlots.push(s);
+        }
+        return { ok: true, tossedSlots, skippedSlots };
+      }
+      if (args.items?.length) {
+        const tossedItems: Array<{ item: string; tossed: number }> = [];
+        for (const entry of args.items) {
+          const r = resolveItem(bot.registry as any, entry);
+          const matching = bot.inventory.items().filter((it) => it.type === r.id);
+          const total = matching.reduce((sum, it) => sum + (it.count ?? 0), 0);
+          if (total > 0) {
+            await bot.toss(r.id, null, null);
+            tossedItems.push({ item: r.name, tossed: total });
+          }
+        }
+        return { ok: true, tossedItems };
+      }
       if (args.slot != null) {
         const it = bot.inventory.slots[args.slot];
         if (!it) throw new ToolError("NOT_FOUND", `No item in inventory slot ${args.slot}.`);
@@ -60,7 +112,7 @@ export function registerInventory(reg: Registrar): void {
         return { ok: true, slot: args.slot };
       }
       if (args.item == null) {
-        throw new ToolError("INVALID_ARGS", "Provide either `slot` or `item` to toss.");
+        throw new ToolError("INVALID_ARGS", "Provide `slot`, `item`, `slots`, or `items` to toss.");
       }
       const r = resolveItem(bot.registry as any, args.item);
       await bot.toss(r.id, null, args.count ?? null);
@@ -86,20 +138,59 @@ export function registerInventory(reg: Registrar): void {
   reg({
     name: "consume",
     group: "inventory",
-    description: "Eat or drink the currently held item (food/potion). Hold the consumable in the main hand first.",
-    inputSchema: {},
+    description:
+      "Eat or drink the currently held item (food/potion). Serializes concurrent calls so rapid calls do not cancel each other; pass `untilFull:true` or `count` to eat multiple bites cleanly in one call.",
+    inputSchema: {
+      count: z.number().int().min(1).max(32).optional().describe("Number of items to consume sequentially (default 1)"),
+      untilFull: z.boolean().optional().describe("Keep consuming the held item while food < 20 (caps at stack size / 16)"),
+    },
     annotations: { title: "Consume held item" },
-    handler: async (_args, ctx) => {
+    handler: async (args, ctx) => {
       const bot = ctx.manager.requireBot();
-      // Detect the true missing-item case explicitly; let other failures
-      // (interrupted use, disconnect, …) surface as their real INTERNAL error.
-      if (!bot.heldItem) {
-        throw new ToolError("MISSING_ITEM", "Nothing is held in the main hand to consume.", [
-          "Equip an edible/drinkable item to the hand first.",
-        ]);
-      }
-      await bot.consume();
-      return { ok: true };
+      return runSerializedConsume(bot, async () => {
+        if (!bot.heldItem) {
+          throw new ToolError("MISSING_ITEM", "Nothing is held in the main hand to consume.", [
+            "Equip an edible/drinkable item to the hand first.",
+          ]);
+        }
+        const heldType = bot.heldItem.type;
+        const heldName = bot.heldItem.name;
+        const targetCount = args.untilFull ? Math.min(bot.heldItem.count ?? 16, 16) : (args.count ?? 1);
+        let consumed = 0;
+        let stopReason: string | null = null;
+        for (let i = 0; i < targetCount; i++) {
+          if (args.untilFull && (bot.food ?? 0) >= 20) {
+            stopReason = "food_full";
+            break;
+          }
+          if (!bot.heldItem || bot.heldItem.type !== heldType) {
+            const nextStack = bot.inventory.items().find((it) => it.type === heldType);
+            if (!nextStack) {
+              stopReason = "depleted";
+              break;
+            }
+            await bot.equip(heldType, "hand");
+          }
+          try {
+            await bot.consume();
+            consumed++;
+          } catch (e) {
+            const msg = String((e as Error)?.message ?? e);
+            if (/food is full/i.test(msg)) {
+              stopReason = "food_full";
+              if (consumed > 0 || args.untilFull) break;
+            }
+            throw e;
+          }
+        }
+        return {
+          ok: true,
+          item: heldName,
+          consumed,
+          foodFull: (bot.food ?? 0) >= 20 || stopReason === "food_full",
+          ...(stopReason ? { stopReason } : {}),
+        };
+      });
     },
   });
 

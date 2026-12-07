@@ -16,6 +16,26 @@ import { serializeVec3 } from "../util/serialize.js";
 
 type Vec3Like = { x: number; y: number; z: number };
 
+const FORMATTED_CHAT_RE = /^(?:[A-Za-z]\s+)?(?:\[[^\]]+\]\s*)*[~*+]?([A-Za-z0-9_]{3,20})\s*[:»>]\s+(.+)$/;
+const VANILLA_CHAT_RE = /^<([A-Za-z0-9_]{3,20})>\s+(.+)$/;
+const SYSTEM_PREFIXES = new Set(["notice", "server", "console", "system", "authme", "core", "warning", "error"]);
+
+export function stripMcFormatting(raw: string): string {
+  return raw.replace(/\u00a7[0-9a-fk-or]/gi, "").replace(/[\u200B-\u200F\uFEFF]/g, "").replace(/\s+/g, " ").trim();
+}
+
+export function parseFormattedPlayerChat(raw: string): { username: string; message: string } | null {
+  const clean = stripMcFormatting(raw);
+  if (!clean) return null;
+  const match = VANILLA_CHAT_RE.exec(clean) ?? FORMATTED_CHAT_RE.exec(clean);
+  if (!match) return null;
+  const username = (match[1] ?? "").trim();
+  const message = (match[2] ?? "").trim();
+  if (!username || !message || SYSTEM_PREFIXES.has(username.toLowerCase())) return null;
+  return { username, message };
+}
+
+
 export function wireBotEvents(bot: Bot, events: EventBus): () => void {
   const offs: Array<() => void> = [];
   const b = bot as any;
@@ -45,11 +65,59 @@ export function wireBotEvents(bot: Bot, events: EventBus): () => void {
     e ? { id: e.id, type: (e as any).type, name: e.name ?? null, username: (e as any).username ?? null, position: serializeVec3(e.position) } : null;
 
   // --- Chat / messages ---
-  on("chat", (username: string, message: string) => events.push("chat", { username, message }));
-  on("whisper", (username: string, message: string) => events.push("whisper", { username, message }));
+  const recentVanillaChats = new Map<string, number>();
+  const isSelfUsername = (name: string | null | undefined): boolean => {
+    const botName = (bot.username ?? "").trim().toLowerCase();
+    return Boolean(botName) && (name ?? "").trim().toLowerCase() === botName;
+  };
+  const rememberVanillaChat = (username: string, message: string): void => {
+    const now = Date.now();
+    for (const [k, ts] of recentVanillaChats) {
+      if (now - ts > 2500) recentVanillaChats.delete(k);
+    }
+    recentVanillaChats.set(`${username.trim().toLowerCase()}:${stripMcFormatting(message)}`, now);
+  };
+  const seenRecentVanillaChat = (username: string, message: string): boolean => {
+    const key = `${username.trim().toLowerCase()}:${stripMcFormatting(message)}`;
+    const ts = recentVanillaChats.get(key);
+    return ts !== undefined && Date.now() - ts <= 2500;
+  };
+
+  on("chat", (username: string, message: string) => {
+    if (isSelfUsername(username)) return;
+    const cleanMsg = stripMcFormatting(message);
+    if (!cleanMsg) return;
+    if (SYSTEM_PREFIXES.has(username.trim().toLowerCase())) {
+      events.push("message", { text: `${username}: ${cleanMsg}`, position: "chat" });
+      return;
+    }
+    rememberVanillaChat(username, message);
+    events.push("chat", { username, message });
+  });
+  on("whisper", (username: string, message: string) => {
+    if (isSelfUsername(username)) return;
+    events.push("whisper", { username, message });
+  });
   on("messagestr", (message: string, position?: string) => {
-    if (position === "chat") return; // already captured as a structured chat event
-    events.push("message", { text: message, position: position ?? null });
+    if (position === "game_info") return; // actionBar already captures game_info
+    const clean = stripMcFormatting(String(message ?? ""));
+    if (!clean) return;
+    const parsed = parseFormattedPlayerChat(clean);
+    if (parsed) {
+      if (isSelfUsername(parsed.username)) return;
+      if (seenRecentVanillaChat(parsed.username, parsed.message)) return;
+      events.push("chat", {
+        username: parsed.username,
+        message: parsed.message,
+        raw: clean,
+        formatted: true,
+        position: position ?? null,
+      });
+      return;
+    }
+    const botName = (bot.username ?? "").trim();
+    if (botName && (clean.startsWith(`<${botName}>`) || clean.startsWith(`${botName}:`))) return;
+    events.push("message", { text: clean, position: position ?? null });
   });
   on("actionBar", (msg: unknown) => events.push("actionBar", { text: String(msg ?? "") }));
   on("title", (title: unknown, type?: unknown) => events.push("title", { text: String(title ?? ""), type: type ?? null }));
@@ -62,7 +130,14 @@ export function wireBotEvents(bot: Bot, events: EventBus): () => void {
   on("spawnReset", () => events.push("spawnReset", null));
   on("death", () => events.push("death", { position: serializeVec3(bot.entity?.position) }));
   on("health", () => events.push("health", { health: bot.health, food: bot.food, saturation: bot.foodSaturation }));
-  on("breath", () => events.push("breath", { oxygen: b.oxygenLevel ?? null }));
+  let lastOxygen: number | null = null;
+  on("breath", () => {
+    const oxygen = typeof b.oxygenLevel === "number" ? (b.oxygenLevel as number) : null;
+    if (oxygen !== lastOxygen) {
+      lastOxygen = oxygen;
+      events.push("breath", { oxygen });
+    }
+  });
   on("forcedMove", () => events.push("forcedMove", { position: serializeVec3(bot.entity?.position) }));
   on("error", (err: Error) => events.push("error", { message: err?.message ?? String(err) }));
 
@@ -146,9 +221,21 @@ export function wireBotEvents(bot: Bot, events: EventBus): () => void {
   on("mount", () => events.push("mount", { vehicle: b.vehicle?.id ?? null }));
   on("dismount", () => events.push("dismount", null));
 
-  // --- Sounds / world feedback (proximity-filtered) ---
+  // --- Sounds / world feedback (proximity-filtered, throttled for repetitive footsteps) ---
+  const lastSoundAt = new Map<string, number>();
   on("soundEffectHeard", (soundName: string, position: { x: number; y: number; z: number }) => {
-    if (near(position)) events.push("soundEffectHeard", { soundName, position: serializeVec3(position as any) });
+    if (!near(position)) return;
+    const now = Date.now();
+    if (soundName.endsWith(".step")) {
+      const prev = lastSoundAt.get(soundName) ?? 0;
+      if (now - prev < 1_000) return;
+    } else {
+      const prev = lastSoundAt.get(soundName) ?? 0;
+      if (now - prev < 350) return;
+    }
+    if (lastSoundAt.size > 64) lastSoundAt.clear();
+    lastSoundAt.set(soundName, now);
+    events.push("soundEffectHeard", { soundName, position: serializeVec3(position as any) });
   });
   on("usedFirework", () => events.push("usedFirework", null));
   on("bossBarCreated", () => events.push("bossBarCreated", null));

@@ -41,6 +41,20 @@ export function registerDigging(reg: Registrar): void {
       }
       const b = bot as any;
       if (b.canDigBlock && !b.canDigBlock(block)) {
+        const pos = bot.entity?.position;
+        const dist =
+          pos && block.position
+            ? Math.hypot(pos.x - block.position.x, pos.y - block.position.y, pos.z - block.position.z)
+            : null;
+        if (dist !== null && dist > 4.5) {
+          throw new ToolError(
+            "UNSUPPORTED",
+            `cannot dig ${block.name}: target is ${dist.toFixed(1)} blocks away (max reach ~4.5)`,
+            [
+              `Use collect_block(target={x:${args.x},y:${args.y},z:${args.z}}) or goto(goalType="getToBlock", x:${args.x}, y:${args.y}, z:${args.z}) before digging.`,
+            ],
+          );
+        }
         throw new ToolError("UNSUPPORTED", `cannot dig ${block.name} (out of reach or unbreakable)`);
       }
       const h = ctx.locks.begin("dig", () => {
@@ -87,6 +101,11 @@ export function registerDigging(reg: Registrar): void {
       const bot = ctx.manager.requireBot();
       if (args.itemName !== undefined) {
         const resolved = resolveItem(bot.registry as any, args.itemName);
+        if (!bot.inventory.items().some((it) => it.type === resolved.id)) {
+          throw new ToolError("MISSING_ITEM", `No '${resolved.name}' in inventory to place.`, [
+            "Check get_inventory or craft/collect the block first.",
+          ]);
+        }
         await bot.equip(resolved.id, "hand");
       }
       const ref = bot.blockAt(new Vec3(args.referenceX, args.referenceY, args.referenceZ));
@@ -97,10 +116,20 @@ export function registerDigging(reg: Registrar): void {
         );
       }
       const face = new Vec3(args.faceVector.x, args.faceVector.y, args.faceVector.z);
-      if (args.asEntity) {
-        await bot.placeEntity(ref, face);
-      } else {
-        await bot.placeBlock(ref, face);
+      try {
+        if (args.asEntity) {
+          await bot.placeEntity(ref, face);
+        } else {
+          await bot.placeBlock(ref, face);
+        }
+      } catch (e) {
+        const msg = String((e as Error)?.message ?? e);
+        if (msg.includes("still air") || msg.includes("No block has been placed")) {
+          throw new ToolError("INTERNAL", msg, [
+            "Move the bot 1-2 blocks away with goto so its hitbox does not overlap the target cell, and verify the target cell is air against a solid face.",
+          ]);
+        }
+        throw e;
       }
       return { ok: true };
     },

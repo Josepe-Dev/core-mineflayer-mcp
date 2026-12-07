@@ -42,7 +42,20 @@ export function registerToolSelect(reg: Registrar): void {
         getFromChest: args.getFromChest,
         maxTools: args.maxTools,
       });
-      return { ok: true, block: block.name, equipped: bot.heldItem?.name ?? null };
+      const held = bot.heldItem ?? null;
+      const harvestTools = (block as any).harvestTools as Record<string, boolean> | undefined;
+      const canHarvest = !harvestTools || (held != null && Boolean(harvestTools[String(held.type)]));
+      return {
+        ok: true,
+        block: block.name,
+        equipped: held?.name ?? null,
+        canHarvest,
+        ...(canHarvest
+          ? {}
+          : {
+              warning: `No harvest-capable tool in inventory for ${block.name}; craft or fetch the required pickaxe/tool first.`,
+            }),
+      };
     },
   });
 

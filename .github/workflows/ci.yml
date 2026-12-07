@@ -2,10 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/core-relay-edition]
     tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      dist_tag:
+        description: "npm dist-tag (e.g. latest, next, preview)"
+        required: false
+        default: "latest"
 
 # Least privilege by default; the publish job widens this for OIDC below.
 permissions:
@@ -32,13 +38,13 @@ jobs:
       - run: npm test
 
   publish:
-    name: Publish to npm (OIDC trusted publishing)
+    name: Publish to npm
     needs: build-test
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       # `id-token: write` lets the job mint the OIDC token npm uses to
-      # authenticate via trusted publishing — no NPM_TOKEN secret required.
+      # authenticate via trusted publishing — or use NPM_TOKEN secret if set.
       id-token: write
       contents: read
     steps:
@@ -53,10 +59,21 @@ jobs:
       - run: npm install -g npm@latest
       - run: npm ci
       - run: npm run build
-      # No NODE_AUTH_TOKEN: authentication is via the OIDC id-token.
-      # Provenance attestations are generated automatically under trusted
-      # publishing, so no --provenance flag is needed.
-      - run: npm publish
+      - name: Check if version already exists on npm & publish
+        env:
+          NPM_TOKEN_SECRET: ${{ secrets.NPM_TOKEN }}
+          INPUT_DIST_TAG: ${{ github.event.inputs.dist_tag || 'latest' }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          PKG_NAME=$(node -p "require('./package.json').name")
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ] && npm view "${PKG_NAME}@${VERSION}" version >/dev/null 2>&1; then
+            echo "${PKG_NAME}@${VERSION} is already published on npm; skipping."
+            exit 0
+          fi
+          if [ -n "$NPM_TOKEN_SECRET" ]; then
+            export NODE_AUTH_TOKEN="$NPM_TOKEN_SECRET"
+          fi
+          npm publish --access public --tag "$INPUT_DIST_TAG"
 
   publish-docker:
     name: Build & push image (GHCR)

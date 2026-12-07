@@ -24,7 +24,7 @@ export function registerChat(reg: Registrar): void {
     name: "chat",
     group: "chat",
     description:
-      "Send a public chat message to the server. To run a slash command use `run_command` instead.",
+      "Send a public chat message (or plugin slash command like `/login`, `/tpa`, `/pl`) directly to the Minecraft server. Also see `run_command`.",
     inputSchema: {
       message: z.string().describe("The chat message to send"),
     },

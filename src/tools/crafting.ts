@@ -103,9 +103,36 @@ export function registerCrafting(reg: Registrar): void {
         : bot.findBlock({ matching: resolveBlock(bot.registry as any, "crafting_table").id, maxDistance: 4 });
       const recipes = bot.recipesFor(id, null, 1, table as any);
       if (!recipes.length) {
+        const allWithTable = bot.recipesAll(id, null, table ?? ({ name: "crafting_table" } as any));
+        const missingHints: string[] = [];
+        if (allWithTable.length > 0) {
+          const sample = allWithTable[0]!;
+          const compact = serializeRecipeCompact(bot, sample);
+          const needList = (compact.ingredients as Array<{ name: string; count: number }>) ?? [];
+          const invCounts = new Map<string, number>();
+          for (const it of bot.inventory.items()) {
+            invCounts.set(it.name, (invCounts.get(it.name) ?? 0) + (it.count ?? 0));
+          }
+          const deficits = needList
+            .map((req) => ({
+              name: req.name,
+              need: req.count * (args.count ?? 1),
+              have: invCounts.get(req.name) ?? 0,
+            }))
+            .filter((d) => d.have < d.need);
+          if (deficits.length > 0) {
+            missingHints.push(
+              `Missing ingredients: ${deficits.map((d) => `${d.name} x${d.need - d.have} (need ${d.need}, have ${d.have})`).join(", ")}.`,
+            );
+          }
+          if (sample.requiresTable && !table) {
+            missingHints.push("Recipe requires a crafting_table within 4 blocks.");
+          }
+        }
         throw new ToolError(
           "MISSING_MATERIALS",
           `No craftable recipe for ${resolved.name} with current items${table ? "" : " / no crafting table nearby"}`,
+          missingHints.length ? missingHints : undefined,
         );
       }
       const count = args.count ?? 1;
