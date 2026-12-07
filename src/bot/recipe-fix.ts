@@ -52,6 +52,7 @@ export function refreshRecipeData(bot: Bot): void {
           // Check inventory has enough for minResultCount
           const craftCount = Math.ceil(minResultCount / (recipe.result?.count ?? 1));
           for (const d of recipe.delta ?? []) {
+            if (d.id == null || d.id < 0) continue;
             const have = bot.inventory?.count?.(d.id, d.metadata ?? null) ?? 0;
             if (have + d.count * craftCount < 0) return false;
           }
@@ -65,6 +66,19 @@ export function refreshRecipeData(bot: Bot): void {
   doPatch();
 }
 
+function normalizeRecipeCell(cell: any): { id: number; count: number; metadata: number | null } {
+  if (cell == null) return { id: -1, count: 1, metadata: null };
+  if (typeof cell === "number") {
+    return { id: Number.isFinite(cell) && cell >= 0 ? cell : -1, count: 1, metadata: null };
+  }
+  const id = typeof cell.id === "number" && Number.isFinite(cell.id) ? cell.id : -1;
+  return {
+    id,
+    count: typeof cell.count === "number" && Number.isFinite(cell.count) ? cell.count : 1,
+    metadata: cell.metadata ?? null,
+  };
+}
+
 /** Build a recipe object with inShape/outShape/delta/ingredients from raw data. */
 function makeRecipe(raw: any): any {
   const result = {
@@ -74,32 +88,21 @@ function makeRecipe(raw: any): any {
   };
 
   const inShape = raw.inShape
-    ? raw.inShape.map((row: any[]) => row.map((cell: any) => ({
-        id: cell.id ?? -1,
-        count: cell.count ?? 1,
-        metadata: cell.metadata ?? null,
-      })))
+    ? raw.inShape.map((row: any[]) => row.map((cell: any) => normalizeRecipeCell(cell)))
     : null;
 
   const outShape = raw.outShape
-    ? raw.outShape.map((row: any[]) => row.map((cell: any) => ({
-        id: cell.id ?? -1,
-        count: cell.count ?? 1,
-        metadata: cell.metadata ?? null,
-      })))
+    ? raw.outShape.map((row: any[]) => row.map((cell: any) => normalizeRecipeCell(cell)))
     : null;
 
   const ingredients = raw.ingredients
-    ? raw.ingredients.map((ing: any) => ({
-        id: ing.id ?? -1,
-        count: ing.count ?? 1,
-        metadata: ing.metadata ?? null,
-      }))
+    ? raw.ingredients.map((ing: any) => normalizeRecipeCell(ing)).filter((ing: any) => ing.id !== -1)
     : null;
 
   // Compute delta (net change in inventory)
   const delta: Array<{ id: number; count: number; metadata: number | null }> = [];
   const addToDelta = (id: number, count: number, metadata: number | null) => {
+    if (id < 0) return;
     for (const d of delta) {
       if (d.id === id && d.metadata === metadata) {
         d.count += count;
@@ -125,10 +128,12 @@ function makeRecipe(raw: any): any {
   }
   if (ingredients) {
     for (const ing of ingredients) {
-      addToDelta(ing.id, -1 * ing.count, ing.metadata);
+      if (ing.id !== -1) addToDelta(ing.id, -1 * ing.count, ing.metadata);
     }
   }
-  addToDelta(result.id, result.count, result.metadata);
+  if (typeof result.id === "number" && result.id >= 0) {
+    addToDelta(result.id, result.count, result.metadata);
+  }
 
   // Determine if crafting table is required
   let requiresTable = false;

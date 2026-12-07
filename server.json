@@ -1,18 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.G0Osey99/awesome-mineflayer-mcp",
-  "title": "Awesome Mineflayer MCP",
-  "description": "Control a Mineflayer Minecraft bot with 120+ MCP tools: move, mine, craft, fight, build, and see.",
+  "name": "io.github.Josepe-Dev/core-mineflayer-mcp",
+  "title": "Core Mineflayer MCP (Relay Edition)",
+  "description": "Control a Mineflayer Minecraft bot with 120+ MCP tools, stdio safety, PaperMC chat parsing, and compact HUD telemetry.",
   "repository": {
-    "url": "https://github.com/G0Osey99/awesome-mineflayer-mcp",
+    "url": "https://github.com/Josepe-Dev/core-mineflayer-mcp",
     "source": "github"
   },
-  "websiteUrl": "https://github.com/G0Osey99/awesome-mineflayer-mcp#readme",
+  "websiteUrl": "https://github.com/Josepe-Dev/core-mineflayer-mcp#readme",
   "version": "1.3.2",
   "packages": [
     {
       "registryType": "npm",
-      "identifier": "awesome-mineflayer-mcp",
+      "identifier": "@josepe-dev/core-mineflayer-mcp",
       "version": "1.3.2",
       "runtimeHint": "npx",
       "transport": {

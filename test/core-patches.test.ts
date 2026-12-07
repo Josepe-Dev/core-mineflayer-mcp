@@ -6,6 +6,7 @@ import { filterEntities } from "../src/bot/state.js";
 import { EventBus } from "../src/bot/events.js";
 import { wireBotEvents, parseFormattedPlayerChat } from "../src/bot/wire-events.js";
 import { buildHudSnapshot, dataResult } from "../src/util/result.js";
+import { registerInventory } from "../src/tools/inventory.js";
 
 describe("core-mineflayer-mcp patches", () => {
   it("redirects console.log and console.warn to stderr", () => {
@@ -91,5 +92,49 @@ describe("core-mineflayer-mcp patches", () => {
     const res = dataResult({ attacked: true }, hud);
     expect(res.structuredContent).toMatchObject({ attacked: true, _hud: hud });
     expect((res.content[0] as any).text).toContain("_hud");
+  });
+
+  it("handles null and numeric empty cells in shaped recipes (e.g. iron_chestplate / diamond_pickaxe)", () => {
+    const bot: any = {
+      registry: {
+        recipes: {
+          311: [
+            {
+              result: { id: 311, count: 1 },
+              inShape: [
+                [{ id: 265, count: 1 }, null, { id: 265, count: 1 }],
+                [265, 265, 265],
+                [{ id: 265, count: 1 }, null, { id: 265, count: 1 }],
+              ],
+            },
+          ],
+        },
+      },
+      inventory: { count: (id: number) => (id === 265 ? 7 : 0) },
+    };
+    refreshRecipeData(bot);
+    const all = bot.recipesAll(311);
+    expect(all).toHaveLength(1);
+    expect(all[0].requiresTable).toBe(true);
+    expect(all[0].inShape[0][1].id).toBe(-1);
+    expect(all[0].inShape[1][0].id).toBe(265);
+    expect(bot.recipesFor(311, null, 1, { id: 58 })).toHaveLength(1);
+  });
+
+  it("throws MISSING_ITEM cleanly in equip_item when item is absent from inventory", async () => {
+    const handlers: Record<string, (args: any, ctx: any) => Promise<any>> = {};
+    registerInventory((def: any) => {
+      handlers[def.name] = def.handler;
+    });
+    const bot: any = {
+      registry: { itemsByName: { iron_pickaxe: { id: 257, name: "iron_pickaxe", displayName: "Iron Pickaxe" } }, items: {} },
+      inventory: { items: () => [] },
+      equip: vi.fn(),
+    };
+    const ctx: any = { manager: { requireBot: () => bot } };
+    await expect(handlers["equip_item"]!({ item: "iron_pickaxe", destination: "hand" }, ctx)).rejects.toMatchObject({
+      code: "MISSING_ITEM",
+    });
+    expect(bot.equip).not.toHaveBeenCalled();
   });
 });

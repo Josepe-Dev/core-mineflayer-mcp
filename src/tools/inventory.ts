@@ -19,9 +19,15 @@ export function registerInventory(reg: Registrar): void {
     annotations: { title: "Equip item" },
     handler: async (args, ctx) => {
       const bot = ctx.manager.requireBot();
-      const id = resolveItem(bot.registry as any, args.item).id;
-      await bot.equip(id, args.destination);
-      return { ok: true, item: args.item, destination: args.destination };
+      const resolved = resolveItem(bot.registry as any, args.item);
+      const hasItem = bot.inventory.items().some((it) => it.type === resolved.id);
+      if (!hasItem) {
+        throw new ToolError("MISSING_ITEM", `No '${resolved.name}' in inventory to equip.`, [
+          "Check get_inventory, pick up or craft one first (do not retry equip_item if broken).",
+        ]);
+      }
+      await bot.equip(resolved.id, args.destination);
+      return { ok: true, item: resolved.name, destination: args.destination };
     },
   });
 
